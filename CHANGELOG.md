@@ -1,3 +1,7 @@
+# 1.2.5 - 25 Dec 2026
+behavior:
+- params key now return from left to right: `Object.keys` on `/:a/:b/:c` now returns `a, b, c` instead of `c, b, a`. Values and lookups are unchanged; only enumeration order differs
+
 # 1.2.2 - 10 Aug 2026
 improvement:
 - general optimization

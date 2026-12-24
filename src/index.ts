@@ -124,22 +124,26 @@ function composeOnParam(fns: ProcessParam[]): ProcessParam {
 	}
 }
 
-function wildcardLeaf<T>(
+const wildcardLeaf = <T>(
 	node: Node<T>,
+	url: string,
 	value: string,
-	onParam: ProcessParam | undefined
-): FindResult<T> {
-	const names = node.wildcardStoreNames!
-	if (names.length > 1) {
-		matchedNames = names
-		matchedIndex = names.length - 2
-	}
-
-	return {
-		store: node.wildcardStore!,
-		params: seedParams('*', value, onParam, node.nullProto)
-	}
-}
+	onParam: ProcessParam | undefined,
+	depth: number
+): FindResult<T> => ({
+	store: node.wildcardStore!,
+	params:
+		depth === 0
+			? seedParams('*', value, onParam, node.nullProto)
+			: buildParams(
+					url,
+					node.wildcardStoreNames!,
+					depth,
+					onParam,
+					node.nullProto,
+					value
+				)
+})
 
 const needsNullProto = (names: string[]) => names.indexOf('__proto__') !== -1
 
@@ -156,11 +160,37 @@ function seedParams(
 	return params
 }
 
+function buildParams(
+	url: string,
+	names: string[],
+	count: number,
+	onParam: ProcessParam | undefined,
+	nullProto: boolean,
+	leafValue?: string
+) {
+	const params: Record<string, any> = nullProto ? Object.create(null) : {}
+
+	for (let i = 0; i < count; i = (i + 1) | 0) {
+		const name = names[i]
+		const value: unknown = url.substring(paramStarts[i], paramEnds[i])
+		params[name] = onParam ? applyParam(value, name, onParam) : value
+	}
+
+	if (leafValue !== undefined) {
+		const name = names[count]
+		params[name] = onParam
+			? applyParam(leafValue, name, onParam)
+			: leafValue
+	}
+
+	return params
+}
+
 const applyParam = (value: unknown, name: string, onParam: ProcessParam) =>
 	onParam(value as string, name) ?? value
 
-let matchedNames: string[] = []
-let matchedIndex = 0
+const paramStarts: number[] = []
+const paramEnds: number[] = []
 
 const optionalParamsRegex = /(\/:\w+\?)/g
 
@@ -231,9 +261,7 @@ export class Memoirist<T> {
 
 		const isWildcard = path[path.length - 1] === '*'
 		const optionalParams =
-			path.indexOf('?') !== -1
-				? path.match(optionalParamsRegex)
-				: null
+			path.indexOf('?') !== -1 ? path.match(optionalParamsRegex) : null
 
 		if (optionalParams) {
 			const segments = path.slice(1).split('/')
@@ -406,13 +434,13 @@ export class Memoirist<T> {
 		const root = this.root[method]
 		if (!root) return null
 
-		const found = matchRoute(url, url.length, root, 0, this.onParam)
+		const found = matchRoute(url, url.length, root, 0, this.onParam, 0)
 		if (found || !this.loosePath || url.length <= 1) return found
 
 		const loose =
 			url.charCodeAt(url.length - 1) === 47 ? url.slice(0, -1) : url + '/'
 
-		return matchRoute(loose, loose.length, root, 0, this.onParam)
+		return matchRoute(loose, loose.length, root, 0, this.onParam, 0)
 	}
 }
 
@@ -421,7 +449,8 @@ function matchRoute<T>(
 	urlLength: number,
 	node: Node<T>,
 	startIndex: number,
-	onParam: ProcessParam | undefined
+	onParam: ProcessParam | undefined,
+	depth: number
 ): FindResult<T> | null {
 	const part = node.part
 	const length = part.length
@@ -442,19 +471,20 @@ function matchRoute<T>(
 		// No params can be written into this one, so a plain literal is safe
 		if (node.store !== null) return { store: node.store, params: {} }
 
-		if (node.paramStore !== null) {
-			// Every name is filled by an unwinding frame above
-			const names = node.storeNames!
-			matchedNames = names
-			matchedIndex = names.length - 1
-
+		if (node.paramStore !== null)
 			return {
 				store: node.paramStore,
-				params: node.nullProto ? Object.create(null) : {}
+				params: buildParams(
+					url,
+					node.storeNames!,
+					depth,
+					onParam,
+					node.nullProto
+				)
 			}
-		}
 
-		if (node.wildcardStore !== null) return wildcardLeaf(node, '', onParam)
+		if (node.wildcardStore !== null)
+			return wildcardLeaf(node, url, '', onParam, depth)
 
 		return null
 	}
@@ -464,7 +494,14 @@ function matchRoute<T>(
 		const inert = getInert(node, url.charCodeAt(endIndex) | 0)
 
 		if (inert !== undefined) {
-			const route = matchRoute(url, urlLength, inert, endIndex, onParam)
+			const route = matchRoute(
+				url,
+				urlLength,
+				inert,
+				endIndex,
+				onParam,
+				depth
+			)
 
 			if (route !== null) return route
 		}
@@ -480,49 +517,55 @@ function matchRoute<T>(
 			if (slashIndex === -1 || slashIndex >= urlLength) {
 				if (store !== null) {
 					const names = storeNames!
-					const last = names.length - 1
-
-					if (last > 0) {
-						matchedNames = names
-						matchedIndex = last - 1
-					}
+					const leaf = url.substring(endIndex, urlLength)
 
 					return {
 						store,
-						params: seedParams(
-							names[last],
-							url.substring(endIndex, urlLength),
-							onParam,
-							node.params!.nullProto
-						)
+						params:
+							depth === 0
+								? seedParams(
+										names[0],
+										leaf,
+										onParam,
+										node.params!.nullProto
+									)
+								: buildParams(
+										url,
+										names,
+										depth,
+										onParam,
+										node.params!.nullProto,
+										leaf
+									)
 					}
 				}
 			} else if (inert !== null) {
+				paramStarts[depth] = endIndex
+				paramEnds[depth] = slashIndex
+
 				const route = matchRoute(
 					url,
 					urlLength,
 					inert,
 					slashIndex,
-					onParam
+					onParam,
+					(depth + 1) | 0
 				)
 
-				if (route !== null) {
-					const name = matchedNames[matchedIndex--]
-					const value: unknown = url.substring(endIndex, slashIndex)
-
-					route.params[name] = onParam
-						? applyParam(value, name, onParam)
-						: value
-
-					return route
-				}
+				if (route !== null) return route
 			}
 		}
 	}
 
 	// Check for wildcard leaf
 	if (node.wildcardStore !== null)
-		return wildcardLeaf(node, url.substring(endIndex, urlLength), onParam)
+		return wildcardLeaf(
+			node,
+			url,
+			url.substring(endIndex, urlLength),
+			onParam,
+			depth
+		)
 
 	return null
 }

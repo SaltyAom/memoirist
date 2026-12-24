@@ -2,20 +2,22 @@ import { Memoirist } from '../src'
 
 import { describe, expect, it } from 'bun:test'
 
-// Params are filled while the match unwinds (deepest param first), so these
-// cover the cases where the name/depth pairing could drift: backtracking,
-// sibling routes with different param counts, and params before a wildcard.
+// Params are collected in URL order across the match, so these cover cases
+// where name/depth pairing or key order could drift: backtracking, sibling
+// routes with different param counts, and params before a wildcard.
 describe('param unwinding', () => {
-	it('pairs names with values across many params', () => {
+	it('pairs names with values across many params in URL order', () => {
 		const router = new Memoirist<string>()
 		router.add('GET', '/:a/:b/:c/:d', 'deep')
 
-		expect(router.find('GET', '/1/2/3/4')!.params).toEqual({
+		const params = router.find('GET', '/1/2/3/4')!.params
+		expect(params).toEqual({
 			a: '1',
 			b: '2',
 			c: '3',
 			d: '4'
 		})
+		expect(Object.keys(params)).toEqual(['a', 'b', 'c', 'd'])
 	})
 
 	it('fills params for a static route behind params', () => {
@@ -62,10 +64,12 @@ describe('param unwinding', () => {
 		const router = new Memoirist<string>()
 		router.add('GET', '/files/:bucket/*', 'files')
 
-		expect(router.find('GET', '/files/photos/a/b.png')).toEqual({
+		const found = router.find('GET', '/files/photos/a/b.png')!
+		expect(found).toEqual({
 			store: 'files',
 			params: { bucket: 'photos', '*': 'a/b.png' }
 		})
+		expect(Object.keys(found.params)).toEqual(['bucket', '*'])
 		expect(router.find('GET', '/files/photos/')).toEqual({
 			store: 'files',
 			params: { bucket: 'photos', '*': '' }
